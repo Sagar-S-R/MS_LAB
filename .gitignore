@@ -1,0 +1,10 @@
+target/
+node_modules/
+dist/
+.env
+frontend/node_modules/
+frontend/dist/
+hs_err_pid*.log
+replay_pid*.log
+
+*.mp4

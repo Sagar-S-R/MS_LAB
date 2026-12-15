@@ -1,0 +1,237 @@
+services:
+  user-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: users_db
+      POSTGRES_USER: ticketapp
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?Create .env with scripts/init-dev-env.ps1}
+    ports:
+      - "5433:5432"
+    volumes:
+      - user-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ticketapp -d users_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  event-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: events_db
+      POSTGRES_USER: ticketapp
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?Create .env with scripts/init-dev-env.ps1}
+    ports:
+      - "5434:5432"
+    volumes:
+      - event-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ticketapp -d events_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  booking-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: bookings_db
+      POSTGRES_USER: ticketapp
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?Create .env with scripts/init-dev-env.ps1}
+    ports:
+      - "5435:5432"
+    volumes:
+      - booking-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ticketapp -d bookings_db"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  mongodb:
+    image: mongo:7
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-ticketapp}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Create .env with scripts/init-dev-env.ps1}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  user-service:
+    image: ticketapp/user-service:local
+    build:
+      context: .
+      dockerfile: user-service/Dockerfile
+    environment:
+      DATABASE_URL: jdbc:postgresql://user-db:5432/users_db
+      DATABASE_USERNAME: ticketapp
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Create .env with scripts/init-dev-env.ps1}
+      JWT_SECRET_BASE64: ${JWT_SECRET_BASE64:?Create .env with scripts/init-dev-env.ps1}
+    depends_on:
+      user-db:
+        condition: service_healthy
+    expose:
+      - "8081"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/actuator/health/readiness >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 35s
+    restart: unless-stopped
+
+  event-service:
+    image: ticketapp/event-service:local
+    build:
+      context: .
+      dockerfile: event-service/Dockerfile
+    environment:
+      DATABASE_URL: jdbc:postgresql://event-db:5432/events_db
+      DATABASE_USERNAME: ticketapp
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Create .env with scripts/init-dev-env.ps1}
+    depends_on:
+      event-db:
+        condition: service_healthy
+    expose:
+      - "8082"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8082/actuator/health/readiness >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 35s
+    restart: unless-stopped
+
+  booking-service:
+    image: ticketapp/booking-service:local
+    build:
+      context: .
+      dockerfile: booking-service/Dockerfile
+    environment:
+      DATABASE_URL: jdbc:postgresql://booking-db:5432/bookings_db
+      DATABASE_USERNAME: ticketapp
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Create .env with scripts/init-dev-env.ps1}
+      EVENT_SERVICE_URL: http://event-service:8082
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-ticketapp}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Create .env with scripts/init-dev-env.ps1}
+    depends_on:
+      booking-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      event-service:
+        condition: service_healthy
+    expose:
+      - "8083"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8083/actuator/health/readiness >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 35s
+    restart: unless-stopped
+
+  notification-service:
+    image: ticketapp/notification-service:local
+    build:
+      context: .
+      dockerfile: notification-service/Dockerfile
+    environment:
+      MONGODB_URI: mongodb://mongodb:27017/notifications_db
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-ticketapp}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Create .env with scripts/init-dev-env.ps1}
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    expose:
+      - "8084"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8084/actuator/health/readiness >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 35s
+    restart: unless-stopped
+
+  api-gateway:
+    image: ticketapp/api-gateway:local
+    build:
+      context: .
+      dockerfile: api-gateway/Dockerfile
+    environment:
+      JWT_SECRET_BASE64: ${JWT_SECRET_BASE64:?Create .env with scripts/init-dev-env.ps1}
+      USER_SERVICE_URL: http://user-service:8081
+      EVENT_SERVICE_URL: http://event-service:8082
+      BOOKING_SERVICE_URL: http://booking-service:8083
+      NOTIFICATION_SERVICE_URL: http://notification-service:8084
+    depends_on:
+      user-service:
+        condition: service_healthy
+      event-service:
+        condition: service_healthy
+      booking-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health/readiness >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 35s
+    restart: unless-stopped
+
+  frontend:
+    image: ticketapp/frontend:local
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+    ports:
+      - "3000:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  user-db-data:
+  event-db-data:
+  booking-db-data:
+  mongodb-data:
+  rabbitmq-data:
